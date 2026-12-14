@@ -10,6 +10,29 @@
 #include "Items/Weapons/Weapon.h"
 #include "Items/Souls.h"
 
+namespace
+{
+	/* 计算追击时的移动到达半径：
+	   引擎判定“到达”时会把敌人和目标的胶囊半径一起算进去
+	   （PathFollowingComponent::HasReachedDestination：
+	    AcceptanceRadius + GoalRadius + AgentRadius*1.1），
+	   所以体型大的敌人（如 Raptor：胶囊半径 126）即使 AttackRadius = 300，
+	   用 AcceptanceRadius = 250 也会停在约 420 处，永远进不了攻击范围。
+	   这里按攻击半径反推上限：停步距离最多到 AttackRadius 的 80%，
+	   剩下 20% 留给高度差和目标移动。 */
+	double ComputeChaseAcceptanceRadius(const AEnemy& Enemy, const AActor* Target, double InAttackRadius, double AcceptanceRadius)
+	{
+		if (Target == nullptr) return AcceptanceRadius;
+
+		const double AgentRadius = Enemy.GetSimpleCollisionRadius();
+		const double GoalRadius = Target->GetSimpleCollisionRadius();
+		const double ReachPadding = AgentRadius * 1.1 + GoalRadius; // 与引擎 HasReachedDestination 的附加量一致
+		const double MaxAcceptance = InAttackRadius * 0.8 - ReachPadding;
+
+		return FMath::Clamp(FMath::Min(AcceptanceRadius, MaxAcceptance), 0.0, AcceptanceRadius);
+	}
+}
+
 AEnemy::AEnemy()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -263,14 +286,13 @@ void AEnemy::CheckCombatTarget()
 			StartPatrolling();//开始巡逻
 		}
 	}
-	else if (IsOutsideAttackRadius() && !IsChasing())//如果不在攻击范围且没有在追踪角色
+	/* 只有“不在攻击范围 && 没在追击 && 也没进入攻击流程”时才追击。
+	   一旦攻击已经触发（等待出手 EES_Attacking 或正在挥砍 EES_Engaged），即使目标跑出攻击半径，
+	   也让这一刀挥完，不要再清掉攻击计时器；手感与 Paladin 一致 */
+	else if (IsOutsideAttackRadius() && !IsChasing() && !IsAttacking() && !IsEngaged())
 	{
 		ClearAttackTimer();
-		if (!IsEngaged())
-		{
-			//如果在交战，则开始追击，如果开始攻击，则无法开始追踪目标(防滑步)
-			ChaseTarget();//追击主角
-		}
+		ChaseTarget();//追击主角
 	}
 	else if (CanAttack())
 	{
@@ -320,7 +342,14 @@ void AEnemy::ChaseTarget()
 	//敌人不在攻击范围内而且没有追击目标,则追击目标
 	EnemyState = EEnemyState::EES_Chasing;
 	GetCharacterMovement()->MaxWalkSpeed = ChasingSpeed;
-	MoveToTarget(CombatTarget);
+
+	if (EnemyController == nullptr || CombatTarget == nullptr) return;
+
+	/* 追击专用的到达半径：确保停步时落在攻击半径以内（原因见 ComputeChaseAcceptanceRadius） */
+	FAIMoveRequest MoveRequest;
+	MoveRequest.SetGoalActor(CombatTarget);
+	MoveRequest.SetAcceptanceRadius(ComputeChaseAcceptanceRadius(*this, CombatTarget, AttackRadius, AcceptanceRadius));
+	EnemyController->MoveTo(MoveRequest);
 }
 
 bool AEnemy::IsOutsideCombatRadius()
@@ -394,7 +423,7 @@ void AEnemy::MoveToTarget(AActor* Target)
 	if (EnemyController == nullptr|| Target == nullptr)return;
 	FAIMoveRequest MoveRequest;//创建一个移动请求
 	MoveRequest.SetGoalActor(Target);//设置移动的目标
-	MoveRequest.SetAcceptanceRadius(50.f);//设置移动的半径
+	MoveRequest.SetAcceptanceRadius(AcceptanceRadius);//设置移动的半径
 	EnemyController->MoveTo(MoveRequest);//移动到目标
 	
 }
@@ -426,7 +455,7 @@ void AEnemy::SpawnDefultWeapon()
 	if (World && WeaponClass)
 	{
 		AWeapon* DefultWeapon = World->SpawnActor<AWeapon>(WeaponClass);//在世界生成一个武器给敌人
-		DefultWeapon->Equip(GetMesh(), FName("RightHandSocket"), this, this);//通过函数将武器装到插槽上面
+		DefultWeapon->Equip(GetMesh(), FName("WeaponSocket"), this, this);//通过函数将武器装到插槽上面
 		EquippedWeapon = DefultWeapon;//设置已经装备过的武器
 	}
 }
