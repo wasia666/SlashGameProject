@@ -165,8 +165,16 @@
    EES_NoState    ──┘
 ```
 
-- **`EES_Engaged` 不会被中途打断**：此时 `CheckCombatTarget` 里的脱战与追击分支都被 `!IsEngaged()`
-  挡住，必须等攻击蒙太奇播完、`AttackEnd()` 把状态切回 `EES_NoState` 后再重新评估。
+- **已触发的攻击不会被「跑出 AttackRadius」取消**：`CheckCombatTarget` 的追击分支条件是
+  `IsOutsideAttackRadius() && !IsChasing() && !IsAttacking() && !IsEngaged()`；等待出手（`EES_Attacking`）
+  与挥砍中（`EES_Engaged`）即使目标跑出 `AttackRadius` 也会继续当前攻击，不会把攻击计时器清掉。
+  脱战（目标死亡 / 超出 `CombatRadius`）分支仍被 `!IsEngaged()` 挡住，不在挥砍中途切走。
+- **`EES_Engaged` 不会被中途打断**：必须等攻击蒙太奇播完、`AttackEnd()` 把状态切回 `EES_NoState` 后再重新评估。
+- **追击的到达半径按攻击半径反推**：引擎 `PathFollowingComponent::HasReachedDestination` 判定到达时
+  会在 `AcceptanceRadius` 之上再加 `AgentRadius*1.1 + GoalRadius`，体型大的敌人会被挡在攻击范围外
+  （Raptor 胶囊半径 126，`AcceptanceRadius=250` 时会停在约 420，而 `AttackRadius` 只有 300）。
+  `ChaseTarget()` 改用 `ComputeChaseAcceptanceRadius()`：`clamp(min(AcceptanceRadius, AttackRadius*0.8 - 补距), 0, AcceptanceRadius)`；
+  `MoveToTarget()`（巡逻）仍直接使用 `AcceptanceRadius`。
 - `EES_NoState` 只是过渡态：`AttackEnd()` 会立刻调用 `CheckCombatTarget()` 重新决定去向。
 - `EES_Dead` 是终态，`Tick` 一开始就 `return`，不再评估任何 AI。
 - 巡逻半径内的随机点导航（`PatrolTimer` 定时切换），进入 `CombatRadius` 追击、`AttackRadius` 攻击。
