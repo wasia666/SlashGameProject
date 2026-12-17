@@ -84,7 +84,7 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = Combat)
 	AActor* CombatTarget;//设置一个Actor目标
 
-    UPROPERTY(EditAnywhere, Category = Combats)
+    UPROPERTY(EditAnywhere, Category = Combat)
 	double WarpTargetDistance = 75.f;
 
 

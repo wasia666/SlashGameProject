@@ -108,11 +108,8 @@ void AEnemy::GetHit_Implementation(const FVector& ImpactPoint, AActor* Hitter)
 
 	if(!IsDead()) ShowHealthBar();
 	Super::GetHit_Implementation(ImpactPoint,Hitter);
-	if (IsAlive()) //如果有生命值而且还活着
-	{
-		DirectionalHitReact(ImpactPoint);//受击方向
-	}
-	else
+	// 存活时基类 GetHit 已播放过受击动画, 这里只处理死亡, 不再重复调用 DirectionalHitReact
+	if (!IsAlive())
 	{
 		Die(ImpactPoint,Hitter);
 	}
@@ -120,47 +117,70 @@ void AEnemy::GetHit_Implementation(const FVector& ImpactPoint, AActor* Hitter)
 	ClearAttackTimer();
 	SetWeaponCollisionEnabled(ECollisionEnabled::NoCollision);
 	StopAttackMontage();
+	
 
 	if (IsAlive())
 	{
-		UAnimInstance* AnimInstance = GetMesh()->GetAnimInstance();
-		if (AnimInstance && GetHitReactMontage() && AnimInstance->Montage_IsPlaying(GetHitReactMontage()))
-		{
-			/* 受击动画正在播放:进入硬直并停住移动,
-			   等受击动画播完(OnHitReactMontageEnded)再恢复 AI,
-			   避免攻击蒙太奇被中断后状态卡死,以及受击时滑步 */
-			bHitReacting = true;
-			if (EnemyController) EnemyController->StopMovement();
-		}
-		else
-		{
-			/* 没有可播放的受击动画:立即恢复状态机,
-			   防止攻击蒙太奇被中断后 AttackEnd 通知永不触发导致敌人卡死 */
-			EnemyState = EEnemyState::EES_NoState;
-			CheckCombatTarget();
-		}
+		/* 受击硬直与受击动画时长解耦: 受击后统一进入 HitStunMin~HitStunMax 的硬直,
+		   不依赖受击动画是否在播; 到点由 OnHitReactStunFinished 收掉动画并恢复 AI */
+		bHitReacting = true;
+		if (EnemyController) EnemyController->StopMovement();
+
+		// 复用 AttackTimer 句柄: 硬直期间它挂的是硬直回调, 不会触发 Attack;
+		// 到点后 CheckCombatTarget()->StartAttackTimer() 再把它重设为攻击计时器
+		const float HitStunTime = FMath::RandRange(HitStunMin, HitStunMax);
+		GetWorldTimerManager().SetTimer(AttackTimer, this, &AEnemy::OnHitReactStunFinished, HitStunTime);
 	}
 }
 
 /* 受击动画播放结束回调(由 AnimInstance 的 OnMontageEnded 委托触发)
-   受击动画完整播完后解除硬直,并按 AttackEnd 相同的逻辑重新评估战斗,
-   使敌人恢复攻击/追击/巡逻 */
+   硬直时长只由 HitStunMin~HitStunMax 计时器决定, 受击动画自然播完不会提前解除硬直;
+   本回调只在硬直计时器意外丢失时兜底解除硬直, 防止 bHitReacting 卡死 */
 void AEnemy::OnHitReactMontageEnded(UAnimMontage* Montage, bool bInterrupted)
 {
 	if (Montage != GetHitReactMontage()) return;// 只处理受击蒙太奇,忽略攻击/死亡等其他蒙太奇
 
 	if (bInterrupted)
 	{
-		/* 受击动画被中断(例如又挨了一刀):新的受击动画正在播放,
-		   继续保持硬直,等最新一次受击动画播完 */
+		/* 受击动画被中断: 可能是连击时新的受击动画正在播放,
+		   也可能是硬直到点主动停止, 都保持当前硬直/计时状态不处理 */
 		return;
 	}
 	if (!IsAlive()) return;// 已死亡则不恢复
 
-	/* 受击动画正常播完:解除硬直,恢复状态机并重新评估战斗目标(与 AttackEnd 一致) */
+	/* 受击动画完整播完但硬直已先结束(硬直到点/已重新开始攻击计时):
+	   不要重置状态或清 AttackTimer, 否则会把刚排上的攻击计时器清掉重排 */
+	if (!bHitReacting) return;
+
+	/* 受击动画比硬直计时短(动画自然播完但硬直还没到点): 继续等计时器到点,
+	   硬直时长不被动画结束提前 */
+	if (GetWorldTimerManager().IsTimerActive(AttackTimer)) return;
+
+	/* 兜底: 硬直计时器意外丢失时, 受击动画已播完就直接解除硬直并恢复状态机 */
 	bHitReacting = false;
 	EnemyState = EEnemyState::EES_NoState;
 	CheckCombatTarget();
+}
+
+/* 受击硬直计时结束(由 AttackTimer 触发):
+   解除硬直, 提前收掉还没播完的受击动画, 再按当前战斗位置恢复 AI;
+   仍在攻击范围内会经 CheckCombatTarget()->CanAttack() 重新 StartAttackTimer */
+void AEnemy::OnHitReactStunFinished()
+{
+	bHitReacting = false;
+	EnemyState = EEnemyState::EES_NoState;
+
+	// 受击动画(约 1.0/1.43 秒)通常长于硬直(0.3~0.5 秒): 到点主动停止, 不让硬直被动画拖长;
+	// Montage_Stop 走中断分支, 触发的 OnHitReactMontageEnded 会带 bInterrupted=true 直接返回
+	if (UAnimInstance* AnimInstance = GetMesh()->GetAnimInstance())
+	{
+		if (GetHitReactMontage() && AnimInstance->Montage_IsPlaying(GetHitReactMontage()))
+		{
+			AnimInstance->Montage_Stop(HitReactBlendOutTime, GetHitReactMontage());
+		}
+	}
+
+	CheckCombatTarget();// 攻击范围内 → StartAttackTimer(); 否则 → ChaseTarget()/StartPatrolling()
 }
 
 void AEnemy::BeginPlay()

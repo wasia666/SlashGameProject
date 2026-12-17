@@ -179,8 +179,15 @@
 - `EES_Dead` 是终态，`Tick` 一开始就 `return`，不再评估任何 AI。
 - 巡逻半径内的随机点导航（`PatrolTimer` 定时切换），进入 `CombatRadius` 追击、`AttackRadius` 攻击。
 - 头顶血条通过 `UHealthBarComponent` 按需显示/隐藏。
-- 受击硬直（`bHitReacting`）期间挂起 Tick 与 AI 逻辑，待受击蒙太奇播完再恢复；
-  被连击打断时由 `OnHitReactMontageEnded` 等待最新一次动画结束。
+- **受击硬直由独立计时器驱动**：受击后进入 `HitStunMin`~`HitStunMax`（默认 0.3~0.5s）的硬直
+  （`bHitReacting`），期间挂起 Tick 与 AI 逻辑并停止移动；计时复用 `AttackTimer` 句柄，硬直期间不会触发攻击。
+  到点由 `OnHitReactStunFinished()` 解除硬直，再按 `HitReactBlendOutTime`（默认 0.2s）混合收掉
+  尚未播完的受击动画，最后经 `CheckCombatTarget()` 恢复攻击 / 追击 / 巡逻。
+  受击动画比硬直长不会拖长硬直，比硬直短也不会提前解除；`OnHitReactMontageEnded` 只在硬直计时器
+  意外丢失时兜底解除硬直。
+- **受击方向只在基类计算一次**：`ABaseCharacter::GetHit_Implementation` 用攻击者根位置
+  （`Hitter->GetActorLocation()`）调用 `DirectionalHitReact`；`AEnemy::GetHit_Implementation`
+  不再用受击点重复调用，只处理 `!IsAlive()` 的死亡分支，避免同一次受击播放两次受击动画。
 - 死亡时按受击方向选择 `EDeathPose`（前/后/左/右），`SpawnSoul()` 掉落灵魂，
   `DeathLifeSpan` 秒后销毁。
 - **玩家死亡后自动脱战**：`CheckCombatTarget` 检测到目标带 `Dead` 标签时，立即清空攻击计时器、

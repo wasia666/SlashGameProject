@@ -27,6 +27,7 @@ void ABaseCharacter::GetHit_Implementation(const FVector& ImpactPoint, AActor* H
 { 
 	if (IsAlive() && Hitter) //如果有生命值而且还活着
 	{
+		// 用攻击者根位置计算受击方向, 且禁止子类再重复调用 DirectionalHitReact
 		DirectionalHitReact(Hitter->GetActorLocation());//受击方向
 	}
 	PlayHitSound(ImpactPoint);//播攻击音效

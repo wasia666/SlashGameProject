@@ -76,6 +76,8 @@ private:
 	void ClearPatrolTimer();
 	void StartAttackTimer();
 	void ClearAttackTimer();
+	/* 受击硬直计时结束回调: 解除硬直, 提前收掉受击动画并恢复 AI */
+	void OnHitReactStunFinished();
 	bool InTargetRange(AActor* Target, double Radius);
 	void MoveToTarget(AActor* Target);
 	AActor* ChoosePatrolTarget();
@@ -85,9 +87,9 @@ private:
 	UFUNCTION()
 	void PawnSeen(APawn* SeenPawn);//感知回调委托，需要绑定UFUNCTION()
 
-	/* 受击动画播完的回调(绑定到 AnimInstance 的 OnMontageEnded 委托):
-	   正常播完后解除硬直并恢复 AI;被中断(如连击)则继续硬直,
-	   等最新一次受击动画播完 */
+	/* 受击动画结束回调(绑定到 AnimInstance 的 OnMontageEnded 委托):
+	   硬直时长由 OnHitReactStunFinished 计时器决定, 动画自然播完不提前解除硬直;
+	   仅当硬直计时器意外丢失时兜底解除硬直, 被中断(硬直到点主动停止/连击)直接返回 */
 	UFUNCTION()
 	void OnHitReactMontageEnded(UAnimMontage* Montage, bool bInterrupted);
 
@@ -115,8 +117,8 @@ private:
 	UPROPERTY()
 	class AAIController* EnemyController;
 
-	/* 受击硬直标志:受击动画播放期间为 true,
-	   期间 Tick 与 AI 恢复逻辑被挂起,直到受击动画播完 */
+	/* 受击硬直标志: 受击后为 true, 期间 Tick 与 AI 恢复逻辑被挂起,
+	   持续 HitStunMin~HitStunMax 后由 OnHitReactStunFinished 解除 */
 	bool bHitReacting = false;
 
 	//当前巡逻目标
@@ -141,13 +143,24 @@ private:
 	UPROPERTY(EditAnywhere, Category = Combat)
 	float PatrollingSpeed = 124.f;
 
-	FTimerHandle AttackTimer;//攻击计时器
+	FTimerHandle AttackTimer;//攻击计时器(受击硬直期间暂存硬直计时器)
 
     UPROPERTY(EditAnywhere, Category = Combat)
 	float AttackMin = 0.1f;
 
     UPROPERTY(EditAnywhere, Category = Combat)
     float AttackMax = 1.f;
+
+	/* 受击硬直时长(秒): 只锁这么久就恢复 AI, 不再等整段受击动画播完 */
+	UPROPERTY(EditAnywhere, Category = Combat)
+	float HitStunMin = 0.3f;
+
+	UPROPERTY(EditAnywhere, Category = Combat)
+	float HitStunMax = 0.5f;
+
+	/* 硬直到点主动收掉受击动画时的混合时间(秒) */
+	UPROPERTY(EditAnywhere, Category = Combat)
+	float HitReactBlendOutTime = 0.2f;
 
 	UPROPERTY(EditAnywhere, Category = Combat)
 	float ChasingSpeed = 300.f;
